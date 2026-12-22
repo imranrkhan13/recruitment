@@ -123,37 +123,55 @@ export default function CandidateList() {
       const res = await fetch(apiUrl('/api/screenings'), { credentials: 'same-origin' });
       if (res.ok) {
         const d = await res.json();
-        setScreeningResults(d.results || []);
+        const results = d.results || [];
+        setScreeningResults(results);
+        return results;
       }
     } catch {
       setMessage('Could not reach backend.');
     }
+    return null;
   };
 
-  const watchStatus = (candidate, callId) => {
+  const watchStatus = (candidate, callId, demoMode = false) => {
     let attempts = 0;
+    const interval = demoMode ? 1200 : 8000;
+    const maxAttempts = demoMode ? 40 : 60;
     const poll = async () => {
       attempts++;
       try {
         const res = await fetch(apiUrl(`/api/call-status/${callId}`), { credentials: 'same-origin' });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
-          updateCandidate(candidate.id, { callStatus: data.status });
-          await refreshScreenings();
-          if (data.savedResultId || data.status === 'completed' || data.status === 'call-disconnected') {
-            setMessage(`Screening complete for ${candidate.name}.`);
+          const status = String(data.status || '').toLowerCase();
+          updateCandidate(candidate.id, { callStatus: status || 'queued' });
+          if (data.savedResultId || status === 'completed') {
+            const results = await refreshScreenings();
+            const found = results?.find(
+              r => r.callId === callId || r.candidateId === candidate.id
+            );
+            if (found) {
+              setExpanded(candidate.id);
+              setMessage(`${candidate.name}'s screening is ready — review the result below.`);
+            } else {
+              setMessage(`Call completed for ${candidate.name}. The screening result will appear shortly.`);
+            }
             return;
           }
-          // Detect rejection early
-          if (REJECTED_CALL_STATUSES.has((data.status || '').toLowerCase())) {
-            setMessage(`${candidate.name} declined the call.`);
+          if (REJECTED_CALL_STATUSES.has(status)) {
+            setMessage(`${candidate.name} did not answer or declined the call.`);
+            return;
+          }
+          if (status === 'call-disconnected' || status === 'failed' || status === 'error' || status === 'canceled' || status === 'cancelled') {
+            await refreshScreenings();
+            setMessage(`Call for ${candidate.name} ended (${status.replace(/-/g, ' ')}).`);
             return;
           }
         }
-      } catch { /* silent */ }
-      if (attempts < 30) window.setTimeout(poll, 8000);
+      } catch { /* silent — keep polling */ }
+      if (attempts < maxAttempts) window.setTimeout(poll, interval);
     };
-    window.setTimeout(poll, 5000);
+    window.setTimeout(poll, demoMode ? 600 : 5000);
   };
 
   // Manual status recovery for an active call: asks the backend (which
@@ -203,11 +221,25 @@ export default function CandidateList() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        updateCandidate(candidate.id, { callId: data.callId, callInitiatedAt: new Date().toISOString(), callStatus: 'ringing' });
+        updateCandidate(candidate.id, {
+          callId: data.callId,
+          callInitiatedAt: new Date().toISOString(),
+          callStatus: data.demoMode ? 'queued' : 'ringing',
+        });
         setMessage(data.message || `Call initiated for ${candidate.name}.`);
-        setTimeout(refreshScreenings, data.demoMode ? 3000 : 1000);
-        if (!data.demoMode && data.callId) watchStatus(candidate, data.callId);
+        setExpanded(candidate.id);
+        if (data.callId) watchStatus(candidate, data.callId, Boolean(data.demoMode));
       } else {
+        // Recover from a duplicate-dial block: the server tells us the
+        // active call id and status, so keep watching that call instead.
+        if (res.status === 409 && data.callId) {
+          updateCandidate(candidate.id, {
+            callId: data.callId,
+            callStatus: data.status || 'queued',
+          });
+          setExpanded(candidate.id);
+          watchStatus(candidate, data.callId, callsMode === 'demo');
+        }
         const detail = typeof data.details === 'object' ? JSON.stringify(data.details) : data.details;
         setMessage(detail ? `${data.error}: ${detail}` : data.error || 'Failed to initiate call.');
       }
@@ -433,10 +465,31 @@ export default function CandidateList() {
                       <span className="live-dot" />
                       Call {(candidate.callStatus || 'queued').replace(/-/g, ' ')}
                     </div>
+                    <div className="call-steps" aria-label="Call progress">
+                      {[
+                        { key: 'queued', label: 'Queued' },
+                        { key: 'ringing', label: 'Ringing' },
+                        { key: 'in-progress', label: 'In progress' },
+                        { key: 'completed', label: 'Completed' },
+                      ].map((step, i, arr) => {
+                        const current = (candidate.callStatus || 'queued').toLowerCase();
+                        const order = ['queued', 'ringing', 'in-progress', 'completed'];
+                        const curIdx = Math.max(0, order.indexOf(current));
+                        const stepIdx = i;
+                        const done = stepIdx <= curIdx;
+                        return (
+                          <div key={step.key} className={`call-step ${done ? 'done' : ''}`}>
+                            <span className="call-step-dot">{done ? '✓' : i + 1}</span>
+                            <span className="call-step-label">{step.label}</span>
+                            {i < arr.length - 1 && <span className="call-step-line" />}
+                          </div>
+                        );
+                      })}
+                    </div>
                     <p>
-                      Live status from the call provider. Bolna only delivers the transcript after the
-                      call ends and post-processing finishes - the full speaker-labelled transcript
-                      will appear here and in Results then.
+                      {callsMode === 'demo'
+                        ? 'Demo call in progress — simulated locally. No phone is ringing. A clearly-labelled sample result with a transcript and score will appear here automatically in a few seconds.'
+                        : 'Live status from the call provider. Bolna delivers the transcript after the call ends and post-processing finishes — the full speaker-labelled transcript will appear here and in Results then.'}
                     </p>
                   </div>
                 </div>

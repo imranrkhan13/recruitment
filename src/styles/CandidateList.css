@@ -347,6 +347,53 @@
   max-width: 560px;
 }
 
+.call-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 12px 0 12px;
+}
+
+.call-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.call-step-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.call-step.done { color: var(--text-1); }
+.call-step.done .call-step-dot {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.call-step-line {
+  width: 18px;
+  height: 1px;
+  background: var(--border);
+  margin: 0 4px 0 2px;
+}
+
+.call-step.done .call-step-line { background: var(--border-2); }
+
 /* ── Filter chip count pill ── */
 .chip-count {
   margin-left: 5px;

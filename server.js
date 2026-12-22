@@ -49,6 +49,18 @@ const app = express();
 app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3001;
 
+// Local development fallback: when BOOTSTRAP_SECRET is not configured,
+// generate a one-time setup code for this server process so `npm start`
+// works out of the box. Production stays fail-closed until BOOTSTRAP_SECRET
+// is explicitly configured.
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const LOCAL_SETUP_CODE =
+  !process.env.BOOTSTRAP_SECRET && !IS_PRODUCTION
+    ? crypto.randomBytes(4).toString('hex')
+    : null;
+const getSetupMode = () =>
+  process.env.BOOTSTRAP_SECRET ? 'env' : LOCAL_SETUP_CODE ? 'local' : 'locked';
+
 // Middleware
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
@@ -142,6 +154,7 @@ app.get('/api/auth/me', (req, res) => {
     setupRequired: !owner,
     authenticated: Boolean(session),
     email: session?.email || null,
+    setupMode: owner ? null : getSetupMode(),
   });
 });
 
@@ -152,17 +165,24 @@ app.post('/api/auth/setup', async (req, res) => {
     }
     // First-run setup is locked behind a private bootstrap secret so a
     // stranger who finds the public URL before the owner cannot claim
-    // the workspace. Without BOOTSTRAP_SECRET configured, setup stays
-    // closed entirely (fail-closed).
-    if (!process.env.BOOTSTRAP_SECRET) {
+    // the workspace. Without BOOTSTRAP_SECRET configured, production stays
+    // closed entirely (fail-closed); local dev uses a one-time code
+    // printed to the server terminal so the app still works locally.
+    const mode = getSetupMode();
+    if (mode === 'locked') {
       return res.status(503).json({ error: 'Setup is locked on this server. The owner must configure BOOTSTRAP_SECRET first.' });
     }
     const provided = String(req.body?.bootstrapSecret || '');
-    const expected = process.env.BOOTSTRAP_SECRET;
+    const expected = mode === 'env' ? process.env.BOOTSTRAP_SECRET : LOCAL_SETUP_CODE;
     const providedBuf = Buffer.from(provided);
     const expectedBuf = Buffer.from(expected);
     if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-      return res.status(401).json({ error: 'Incorrect setup code.' });
+      return res.status(401).json({
+        error:
+          mode === 'local'
+            ? 'Incorrect setup code. For local development, use the one-time setup code printed in the server terminal.'
+            : 'Incorrect setup code.',
+      });
     }
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -286,20 +306,61 @@ const getExtractedValue = (data, keys) => {
   return visit(data);
 };
 
+const detectRoleCategory = (role) => {
+  const r = String(role || '').toLowerCase();
+  if (/engineer|developer|software|frontend|backend|full.?stack|data|devops|ml|ai|architect|qa|analyst/.test(r)) return 'technical';
+  if (/sales|business development|account executive|bdm/.test(r)) return 'sales';
+  if (/marketing|growth|content|seo|brand/.test(r)) return 'marketing';
+  if (/product manager|project manager|program manager|operations|support|customer success|hr|people|finance|recruit/.test(r)) return 'operations';
+  return 'general';
+};
+
+const DEMO_RING_MS = 1500;
+const DEMO_TALK_MS = 4000;
+const DEMO_COMPLETE_MS = 6500;
+
 const makeDemoResult = ({ candidateId, candidateName, phoneNumber, roleApplied, callId }) => {
   const score = 76 + Math.floor(Math.random() * 12);
+  const name = candidateName || 'Candidate';
+  const firstName = String(name).split(' ')[0] || name;
+  const role = roleApplied || 'the role';
+  const roleCategory = detectRoleCategory(role);
+
+  const roleAnswer = {
+    technical: `${firstName} described a recent project in detail: the problem, the approach, trade-offs considered, and the measurable outcome after launch. (sample answer)`,
+    sales: `${firstName} walked through a recent deal: qualifying the need, handling objections, aligning stakeholders, and closing the business. (sample answer)`,
+    marketing: `${firstName} explained a recent campaign: audience, channel mix, messaging tests, and the results it drove. (sample answer)`,
+    operations: `${firstName} described improving a process: mapping the workflow, aligning stakeholders, tracking metrics, and following through. (sample answer)`,
+    general: `${firstName} shared a relevant project for the ${role} role, their own contribution, and the outcome. (sample answer)`,
+  }[roleCategory];
+
+  const transcript = [
+    `Assistant: Hi ${firstName}, this is Aria, an AI recruiter calling about the ${role} role. Do you have a few minutes for a quick phone screen?`,
+    `Candidate: Hi Aria, yes — thanks for calling. I have about five minutes.`,
+    `Assistant: Great. Could you tell me a little about your background and recent work?`,
+    `Candidate: I have several years of experience in ${role.toLowerCase()} work. In my most recent role I focused on hands-on delivery, working closely with cross-functional teams, and owning outcomes end to end.`,
+    `Assistant: What interests you about the ${role} role?`,
+    `Candidate: The scope of the problem appeals to me and the team seems to care about doing high-quality work. I think my experience lines up well with what you are looking for.`,
+    `Assistant: Can you walk me through a recent project that shows your key skills for this role?`,
+    `Candidate: Sure. I led a project from planning through launch, broke it into clear milestones, kept stakeholders informed, and measured the results afterwards. It improved our workflow and saved the team time every week.`,
+    `Assistant: What is your notice period or earliest start date?`,
+    `Candidate: I would need about four weeks to wrap up current commitments, but I can be flexible for the right role.`,
+    `Assistant: And what are your salary expectations for this position?`,
+    `Candidate: Based on my experience and the market, I am looking for a competitive package, but I am open to discussing the full range.`,
+    `Assistant: Thanks so much, ${firstName}. That is everything I needed. Our team will review your answers and follow up soon. Have a great day!`,
+  ].join('\n');
 
   return {
     id: `screening_${Date.now()}`,
     candidateId,
-    candidateName,
+    candidateName: name,
     phoneNumber,
-    roleApplied,
+    roleApplied: role,
     overallScore: score,
     recommendation: normalizeRecommendation(null, score),
     demo: true,
     notes: 'Sample screening result generated locally. No real call was placed and no one was contacted.',
-    roleCategory: 'role-specific',
+    roleCategory,
     strengths: 'Sample data: clear communication, relevant experience, and practical role understanding.',
     risks: 'Sample data only. A real Bolna call is needed for true candidate signals.',
     questionScores: {
@@ -310,12 +371,13 @@ const makeDemoResult = ({ candidateId, candidateName, phoneNumber, roleApplied, 
       q5: 76,
     },
     answers: {
-      q1: `${candidateName} described relevant recent work and communicated clearly. (sample answer)`,
-      q2: `They expressed interest in the ${roleApplied} role and the team's problem space. (sample answer)`,
-      q3: `They answered a practical ${roleApplied} scenario with role-aligned skills and examples. (sample answer)`,
+      q1: `${firstName} described relevant recent work and communicated clearly. (sample answer)`,
+      q2: `They expressed interest in the ${role} role and the team's problem space. (sample answer)`,
+      q3: roleAnswer,
       q4: 'They are available within a reasonable notice period. (sample answer)',
       q5: 'Salary expectations were within a negotiable range. (sample answer)',
     },
+    transcript,
     callId,
     receivedAt: new Date(),
   };
@@ -396,6 +458,36 @@ const buildScreeningResult = (screeningData) => {
 };
 
 const saveScreeningResult = (screeningData) => saveScreening(buildScreeningResult(screeningData));
+
+/**
+ * Demo-call completion fallback. Saves a clearly-labelled sample result once
+ * for a simulated call and marks the candidate's call as completed. Safe to
+ * call repeatedly (returns the existing record) so polling and timers can
+ * race without creating duplicates.
+ */
+const saveDemoResultForCandidate = async (candidate, callId) => {
+  const existing = getScreenings().find(
+    (item) => item.callId === callId || (candidate?.id && item.candidateId === candidate.id)
+  );
+  if (existing) {
+    if (candidate && candidate.callStatus !== 'completed') {
+      await upsertCandidate({ ...candidate, callId, callStatus: 'completed' });
+    }
+    return existing;
+  }
+  const result = makeDemoResult({
+    candidateId: candidate?.id || '',
+    candidateName: candidate?.name || 'Candidate',
+    phoneNumber: candidate?.phone || '',
+    roleApplied: candidate?.role || 'the role',
+    callId,
+  });
+  const { record } = await saveScreening(result);
+  if (candidate) {
+    await upsertCandidate({ ...candidate, callId, callStatus: 'completed' });
+  }
+  return record;
+};
 
 const syncCompletedExecution = async (callId) => {
   if (MOCK_CALLS || !HAS_BOLNA_CREDS) return null;
@@ -605,7 +697,7 @@ app.post("/api/initiate-call", async (req, res) => {
 
     console.log('📞 Initiating Bolna call:', callPayload);
 
-    let callData = { call_id: callId, status: 'demo_queued' };
+    let callData = { call_id: callId, status: 'queued' };
 
     if (!shouldMockCall) {
       const bolnaResponse = await axios.post(
@@ -624,18 +716,15 @@ app.post("/api/initiate-call", async (req, res) => {
       console.log('✅ Call initiated successfully:', callData);
     } else {
       console.log('🧪 Demo mode enabled. Simulating a completed screening result.');
+      const demoCallId = callData.call_id;
       setTimeout(() => {
-        const result = makeDemoResult({
-          candidateId,
-          candidateName,
-          phoneNumber: formattedPhoneNumber,
-          roleApplied,
-          callId: callData.call_id,
-        });
-        saveScreening(result)
-          .then(({ record }) => console.log('✅ Demo screening result saved:', record.id))
+        const candidate =
+          findCandidateByCallId(demoCallId) ||
+          (candidateId ? getCandidates().find((c) => c.id === candidateId) : null);
+        saveDemoResultForCandidate(candidate, demoCallId)
+          .then((record) => console.log('✅ Demo screening result saved:', record.id))
           .catch((err) => console.error('❌ Failed to save demo result:', err));
-      }, 2500);
+      }, DEMO_COMPLETE_MS);
     }
 
     // Track the call on the stored candidate
@@ -650,7 +739,7 @@ app.post("/api/initiate-call", async (req, res) => {
       company: existing?.company || '',
       createdAt: existing?.createdAt || new Date().toISOString(),
       callId: callData.call_id,
-      callStatus: shouldMockCall ? 'demo_queued' : 'ringing',
+      callStatus: shouldMockCall ? 'queued' : 'ringing',
       callInitiatedAt: new Date().toISOString(),
     });
 
@@ -677,14 +766,34 @@ const handleCallStatus = async (req, res) => {
   try {
     const { callId } = req.params;
 
-    if (MOCK_CALLS || !BOLNA_API_KEY) {
-      const result = getScreenings().find((item) => item.callId === callId);
+    if (MOCK_CALLS) {
+      // Demo calls progress locally: queued -> ringing -> in-progress ->
+      // completed. If the completion timer was missed (for example after a
+      // restart), the elapsed time recovers the result on the next poll.
+      const candidate = findCandidateByCallId(callId);
+      let result = getScreenings().find(
+        (item) => item.callId === callId || (candidate?.id && item.candidateId === candidate.id)
+      );
+      const elapsed = candidate?.callInitiatedAt
+        ? Math.max(0, Date.now() - Date.parse(candidate.callInitiatedAt))
+        : 0;
+      if (!result && candidate && elapsed >= DEMO_COMPLETE_MS) {
+        result = await saveDemoResultForCandidate(candidate, callId);
+      }
+      if (result && candidate && candidate.callStatus !== 'completed') {
+        await upsertCandidate({ ...candidate, callStatus: 'completed' });
+      }
+      let status = 'queued';
+      if (result) status = 'completed';
+      else if (elapsed >= DEMO_TALK_MS) status = 'in-progress';
+      else if (elapsed >= DEMO_RING_MS) status = 'ringing';
       return res.json({
         callId,
-        status: result ? 'completed' : 'queued',
+        status,
         duration: result ? 300 : 0,
         recording: null,
         savedResultId: result ? result.id : null,
+        demoMode: true,
       });
     }
 
@@ -704,9 +813,13 @@ const handleCallStatus = async (req, res) => {
     });
   } catch (error) {
     console.error('❌ Error checking call status:', error.message);
-    res.status(500).json({
+    // Fallback: report the last status we know about so the UI can show a
+    // useful message instead of hanging on a spinner.
+    const candidate = findCandidateByCallId(req.params.callId);
+    res.status(502).json({
       error: 'Failed to check call status',
       details: error.message,
+      status: candidate?.callStatus || 'unknown',
     });
   }
 };
@@ -842,9 +955,12 @@ app.get("/health", (req, res) => {
     timestamp: new Date(),
     demoMode: MOCK_CALLS,
     callsMode: MOCK_CALLS ? 'demo' : 'live',
+    realCallsAllowed: REAL_CALLS_ALLOWED,
+    hasBolnaCreds: HAS_BOLNA_CREDS,
     realCallAllowlistCount: REAL_CALL_ALLOWLIST.length,
     storage: storageDriver,
     authConfigured: Boolean(getOwner()),
+    setupMode: getOwner() ? null : getSetupMode(),
   });
 });
 
@@ -876,6 +992,12 @@ app.listen(PORT, () => {
   console.log(`💾 Storage: ${storageDriver}`);
   console.log(`🧪 Call mode: ${MOCK_CALLS ? 'demo (no real calls)' : 'LIVE - real Bolna calls enabled'}`);
   console.log(`🔐 Owner account: ${getOwner() ? 'configured' : 'not set up yet'}`);
+  if (!getOwner() && getSetupMode() === 'local') {
+    console.log(`🔑 Local setup code: ${LOCAL_SETUP_CODE}`);
+    console.log('   BOOTSTRAP_SECRET is not set — use this one-time code on the setup screen (local dev fallback).');
+  } else if (!getOwner() && getSetupMode() === 'locked') {
+    console.log('🔒 Setup is locked until BOOTSTRAP_SECRET is configured.');
+  }
   if (HAS_BOLNA_CREDS) {
     const fp = crypto.createHash('sha256').update(BOLNA_AGENT_ID).digest('hex').slice(0, 12);
     console.log(`🪪 Bolna agent fingerprint (sha256 first 12): ${fp}`);

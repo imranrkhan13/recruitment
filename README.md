@@ -7,13 +7,16 @@ Aria is built for the first round of hiring: add a candidate, click **Call**, le
 ## Highlights
 
 - **Real outbound AI calls** through Bolna Voice AI
+- **Public landing page** (white & green theme) with product walkthrough, preview, fallbacks, security and FAQ
 - **Clean recruiter dashboard** with Add, Candidates, and Results views
 - **Structured 5-question phone screen** for consistent first-round evaluation
-- **Live call status polling** after a call is started
+- **Live call status polling** for both demo and real calls, with an on-page progress stepper
 - **Automatic result display** from Bolna webhook or execution lookup
-- **Local demo mode** for testing without placing real calls (the default)
+- **Local demo mode** for testing without placing real calls (the default), with a simulated queued → ringing → in-progress → completed call
 - **Private by default** - one owner account (email + password) protects every candidate, result and decision
-- **Server-side storage** - Postgres (Neon free tier) in production, local JSON file for development
+- **Server-side storage** - Postgres (Neon free tier) in production, local JSON file for development; an unreachable database falls back to the local file instead of crashing
+- **Local auth fallback** - without `BOOTSTRAP_SECRET`, local dev prints a one-time setup code in the terminal; production stays fail-closed
+- **Offline handling** - the landing page always loads, and the auth screen shows a retry state when the backend is unreachable
 - **Human decision gate** - the AI score is a suggestion; shortlist/reject always comes from the recruiter
 - **Immutable published results** - a changed payload for an existing screening waits for human approval instead of overwriting it
 - **Responsive, minimal UI** built with React, Vite, Zustand, and plain CSS
@@ -85,12 +88,15 @@ The Candidates view also shows a compact result preview under the matching candi
 
 ### Demo Mode
 
-Set `MOCK_BOLNA_CALLS=true` to generate a sample result without calling a real phone number. This is useful for demos, UI testing, and assignment walkthroughs.
+Set `MOCK_BOLNA_CALLS=true` (or simply leave `ALLOW_REAL_CALLS=false`) to simulate calls without ringing a real phone. A demo call moves through queued, ringing, in-progress and completed, then saves a clearly-labelled sample result with a transcript, answers and score. The flow works end to end with no external keys or database.
+
+### Landing Page
+
+Unauthenticated visitors see a public landing page at `/` (no candidate data is exposed). It includes a hero, how-it-works, feature grid, finished-screen preview, fallbacks, security notes and FAQ. Signing in opens the workspace at `#/app`; signed-in users can return to the landing page from the sidebar.
 
 ## Setup
 
 ```bash
-cd /Users/imran/Desktop/imran/recruiting/recruitment
 npm install --legacy-peer-deps
 ```
 
@@ -115,9 +121,15 @@ COMPANY_NAME=Aria AI
 WEBHOOK_TOKEN=long_random_secret
 ```
 
-Real outbound calls only happen when `ALLOW_REAL_CALLS=true` **and** both
-Bolna credentials are set. Otherwise every call is a local demo with a
+Real outbound calls only happen when `ALLOW_REAL_CALLS=true`, **both**
+Bolna credentials are set, and the candidate number is on
+`REAL_CALL_ALLOWLIST` (E.164). Otherwise every call is a local demo with a
 clearly labelled sample result - safe for demos and testing.
+
+For local development without `BOOTSTRAP_SECRET`, the server prints a
+one-time setup code in the terminal. Use it on the first-run setup screen.
+In production (`NODE_ENV=production`), setup stays locked until
+`BOOTSTRAP_SECRET` is configured.
 
 ## Run
 

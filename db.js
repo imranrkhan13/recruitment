@@ -14,6 +14,13 @@
 
 import { promises as fs } from 'fs';
 import path from 'path';
+import dotenv from 'dotenv';
+
+// Load environment files here as well as in server.js: ESM imports are
+// evaluated before server.js runs, so without this DATABASE_URL / DATA_FILE
+// from .env would not be visible to the storage layer.
+dotenv.config();
+dotenv.config({ path: '.env.local' });
 
 const DATA_FILE = process.env.DATA_FILE || path.join(process.cwd(), 'aria-data.json');
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
@@ -26,8 +33,10 @@ let state = {
 };
 
 let pool = null;
-const driver = DATABASE_URL ? 'postgres' : 'file';
-export const storageDriver = driver;
+// If DATABASE_URL is configured but unreachable at boot, loadStore() falls
+// back to the local JSON file so the app still starts and works.
+let driver = DATABASE_URL ? 'postgres' : 'file';
+export let storageDriver = driver;
 
 /* ---------- low-level persistence ---------- */
 
@@ -80,23 +89,7 @@ async function persistMeta() {
 
 /* ---------- boot ---------- */
 
-export async function loadStore() {
-  if (driver === 'postgres') {
-    await pgSetup();
-    const [cands, scr, meta] = await Promise.all([
-      pgQuery('SELECT data FROM candidates'),
-      pgQuery('SELECT data FROM screenings'),
-      pgQuery(`SELECT data FROM meta WHERE id = 'auth'`),
-    ]);
-    state.candidates = cands.rows.map((r) => r.data);
-    state.screenings = scr.rows.map((r) => r.data);
-    if (meta.rows[0]) {
-      state.owner = meta.rows[0].data.owner || null;
-      state.sessions = meta.rows[0].data.sessions || {};
-    }
-    console.log(`💾 Postgres store: ${state.candidates.length} candidates, ${state.screenings.length} screenings`);
-    return;
-  }
+async function loadFileStore() {
   try {
     const raw = await fs.readFile(DATA_FILE, 'utf8');
     const parsed = JSON.parse(raw);
@@ -110,6 +103,34 @@ export async function loadStore() {
   } catch (err) {
     if (err.code !== 'ENOENT') console.error('⚠️  Could not read data file, starting empty:', err.message);
   }
+}
+
+export async function loadStore() {
+  if (driver === 'postgres') {
+    try {
+      await pgSetup();
+      const [cands, scr, meta] = await Promise.all([
+        pgQuery('SELECT data FROM candidates'),
+        pgQuery('SELECT data FROM screenings'),
+        pgQuery(`SELECT data FROM meta WHERE id = 'auth'`),
+      ]);
+      state.candidates = cands.rows.map((r) => r.data);
+      state.screenings = scr.rows.map((r) => r.data);
+      if (meta.rows[0]) {
+        state.owner = meta.rows[0].data.owner || null;
+        state.sessions = meta.rows[0].data.sessions || {};
+      }
+      console.log(`💾 Postgres store: ${state.candidates.length} candidates, ${state.screenings.length} screenings`);
+      return;
+    } catch (err) {
+      // Fallback: never let an unreachable database take the app down.
+      console.error(`⚠️  Postgres unavailable (${err.message}). Falling back to local file storage.`);
+      pool = null;
+      driver = 'file';
+      storageDriver = 'file';
+    }
+  }
+  await loadFileStore();
 }
 
 /* ---------- candidates ---------- */
